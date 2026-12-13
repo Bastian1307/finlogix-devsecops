@@ -254,7 +254,7 @@ Resources:
       SubnetId: !Ref SubnetB
       SecurityGroupIds:
         - !Ref AppSecurityGroup
-      IamInstanceProfile: !Ref AppInstanceProfile
+      IamInstanceProfile: LabInstanceProfile
       Tags:
         - Key: Name
           Value: FinLogix-Node-AZ2
