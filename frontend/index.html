@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>LogixPortal - FinLogix Austral SpA</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    input, button { padding: 8px; margin: 4px 0; }
+    pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>LogixPortal — FinLogix Austral SpA</h1>
+
+  <div class="card">
+    <h3>1. Autenticación</h3>
+    <input id="user" type="text" placeholder="Usuario">
+    <input id="pass" type="password" placeholder="Contraseña">
+    <button onclick="login()">Iniciar Sesión</button>
+    <p id="auth-status"></p>
+  </div>
+
+  <div class="card">
+    <h3>2. Liquidaciones de Carga</h3>
+    <button onclick="cargarLiquidaciones()">Consultar Liquidaciones</button>
+    <pre id="output">Esperando consulta...</pre>
+  </div>
+
+  <script>
+    let authToken = "";
+
+    async function login() {
+      const username = document.getElementById("user").value;
+      const password = document.getElementById("pass").value;
+      const res = await fetch("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        authToken = data.token;
+        document.getElementById("auth-status").innerText = "Sesión iniciada correctamente.";
+      } else {
+        document.getElementById("auth-status").innerText = "Error: " + (data.error || "Falló login");
+      }
+    }
+
+    async function cargarLiquidaciones() {
+      const res = await fetch("/api/v1/liquidaciones", {
+        headers: { "Authorization": `Bearer ${authToken}` }
+      });
+      const data = await res.json();
+      document.getElementById("output").innerText = JSON.stringify(data, null, 2);
+    }
+  </script>
+</body>
+</html>
