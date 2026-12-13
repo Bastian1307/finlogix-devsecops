@@ -1,0 +1,308 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Arquitectura DevSecOps Multi-AZ para FinLogix Austral SpA
+
+Parameters:
+  GitRepoUrl:
+    Type: String
+    Description: URL HTTPS publica de tu repositorio GitHub (ej. https://github.com/tu-usuario/finlogix-devsecops.git)
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  # ================= 1. RED (VPC MULTI-AZ) =================
+  FinLogixVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: FinLogix-VPC
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref FinLogixVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref FinLogixVPC
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref FinLogixVPC
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: us-east-1a
+      MapPublicIpOnLaunch: true
+
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref FinLogixVPC
+      CidrBlock: 10.20.2.0/24
+      AvailabilityZone: us-east-1b
+      MapPublicIpOnLaunch: true
+
+  SubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  SubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  # ================= 2. SECURITY GROUPS ENCADENADOS =================
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Permite trafico HTTP al ALB
+      VpcId: !Ref FinLogixVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Solo permite trafico desde el ALB hacia Frontend y Backend
+      VpcId: !Ref FinLogixVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 5000
+          ToPort: 5000
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+
+  # ================= 3. SECRETOS, S3 Y CLOUDTRAIL =================
+  FinLogixSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: finlogix/api-credentials
+      Description: Credenciales de acceso para LogixPay-API
+      GenerateSecretString:
+        SecretStringTemplate: '{"FINLOGIX_USER":"admin_finlogix","FINLOGIX_PASS":"FinLogix2026!"}'
+        GenerateStringKey: FINLOGIX_TOKEN
+        PasswordLength: 24
+        ExcludePunctuation: true
+
+  AuditBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  AuditBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AuditBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AWSCloudTrailAclCheck
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt AuditBucket.Arn
+          - Sid: AWSCloudTrailWrite
+            Effect: Allow
+            Principal:
+              Service: cloudtrail.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${AuditBucket.Arn}/AWSLogs/${AWS::AccountId}/*'
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+
+  FinLogixTrail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn: AuditBucketPolicy
+    Properties:
+      TrailName: FinLogix-Audit-Trail
+      S3BucketName: !Ref AuditBucket
+      IsLogging: true
+      IsMultiRegionTrail: true
+
+  # ================= 4. IAM MINIMO PRIVILEGIO =================
+  AppIAMRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadFinLogixSecretOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref FinLogixSecret
+
+  AppInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref AppIAMRole
+
+  # ================= 5. BALANCEADOR (ALB) Y TARGET GROUPS =================
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: FinLogix-ALB
+      Subnets:
+        - !Ref SubnetA
+        - !Ref SubnetB
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+      Scheme: internet-facing
+
+  FrontendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref FinLogixVPC
+      Port: 8080
+      Protocol: HTTP
+      HealthCheckPath: /
+      Targets:
+        - Id: !Ref AppInstanceA
+        - Id: !Ref AppInstanceB
+
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref FinLogixVPC
+      Port: 5000
+      Protocol: HTTP
+      HealthCheckPath: /health
+      Targets:
+        - Id: !Ref AppInstanceA
+        - Id: !Ref AppInstanceB
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref FrontendTargetGroup
+
+  BackendApiRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ALBListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/*
+            - /health
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  # ================= 6. INSTANCIAS EC2 (MULTI-AZ) =================
+  AppInstanceA:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: t3.micro
+      SubnetId: !Ref SubnetA
+      SecurityGroupIds:
+        - !Ref AppSecurityGroup
+      IamInstanceProfile: !Ref AppInstanceProfile
+      Tags:
+        - Key: Name
+          Value: FinLogix-Node-AZ1
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          dnf update -y
+          dnf install -y docker git jq
+          systemctl enable --now docker
+          git clone ${GitRepoUrl} /opt/finlogix
+          SECRET=$(aws secretsmanager get-secret-value --secret-id ${FinLogixSecret} --region ${AWS::Region} --query SecretString --output text)
+          F_USER=$(echo $SECRET | jq -r .FINLOGIX_USER)
+          F_PASS=$(echo $SECRET | jq -r .FINLOGIX_PASS)
+          F_TOKEN=$(echo $SECRET | jq -r .FINLOGIX_TOKEN)
+          docker build -t logixpay-api /opt/finlogix/backend
+          docker build -t logixportal /opt/finlogix/frontend
+          docker run -d --restart always -p 5000:5000 -e FINLOGIX_USER="$F_USER" -e FINLOGIX_PASS="$F_PASS" -e FINLOGIX_TOKEN="$F_TOKEN" logixpay-api
+          docker run -d --restart always -p 8080:8080 logixportal
+
+  AppInstanceB:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: t3.micro
+      SubnetId: !Ref SubnetB
+      SecurityGroupIds:
+        - !Ref AppSecurityGroup
+      IamInstanceProfile: !Ref AppInstanceProfile
+      Tags:
+        - Key: Name
+          Value: FinLogix-Node-AZ2
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          dnf update -y
+          dnf install -y docker git jq
+          systemctl enable --now docker
+          git clone ${GitRepoUrl} /opt/finlogix
+          SECRET=$(aws secretsmanager get-secret-value --secret-id ${FinLogixSecret} --region ${AWS::Region} --query SecretString --output text)
+          F_USER=$(echo $SECRET | jq -r .FINLOGIX_USER)
+          F_PASS=$(echo $SECRET | jq -r .FINLOGIX_PASS)
+          F_TOKEN=$(echo $SECRET | jq -r .FINLOGIX_TOKEN)
+          docker build -t logixpay-api /opt/finlogix/backend
+          docker build -t logixportal /opt/finlogix/frontend
+          docker run -d --restart always -p 5000:5000 -e FINLOGIX_USER="$F_USER" -e FINLOGIX_PASS="$F_PASS" -e FINLOGIX_TOKEN="$F_TOKEN" logixpay-api
+          docker run -d --restart always -p 8080:8080 logixportal
+
+Outputs:
+  ALBDnsName:
+    Description: URL publica de acceso a LogixPortal y LogixPay-API
+    Value: !Sub 'http://${ApplicationLoadBalancer.DNSName}'
+  AuditBucketName:
+    Description: Bucket S3 de auditoria y respaldos
+    Value: !Ref AuditBucket

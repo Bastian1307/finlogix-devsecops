@@ -1,0 +1,78 @@
+name: FinLogix DevSecOps Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  security-gates:
+    name: Security Gates (Shift-Left)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # GATE 1: Escaneo de secretos en el código
+      - name: "Gate 1: Gitleaks (Escaneo de Secretos)"
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # GATE 2: Auditoría estática de CloudFormation
+      - name: "Gate 2: Checkov (Seguridad CloudFormation)"
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          file: infrastructure/template.yaml
+          check: CKV_AWS_24,CKV_AWS_25,CKV_AWS_20,CKV_AWS_21
+          soft_fail: false
+
+      # GATE 3: Construcción y escaneo de contenedores Docker
+      - name: Construir imágenes Docker
+        run: |
+          docker build -t logixpay-api:latest ./backend
+          docker build -t logixportal:latest ./frontend
+
+      - name: "Gate 3: Trivy (Vulnerabilidades CRITICAL en Backend)"
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: 'logixpay-api:latest'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+
+      - name: "Gate 3: Trivy (Vulnerabilidades CRITICAL en Frontend)"
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: 'logixportal:latest'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL'
+
+  deploy-aws:
+    name: Desplegar Infraestructura en AWS
+    needs: security-gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciales de AWS Academy
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Desplegar Stack de CloudFormation
+        run: |
+          aws cloudformation deploy \
+            --template-file infrastructure/template.yaml \
+            --stack-name finlogix-devsecops-stack \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --parameter-overrides GitRepoUrl=https://github.com/${{ github.repository }}.git
