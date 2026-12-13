@@ -157,32 +157,6 @@ Resources:
       IsLogging: true
       IsMultiRegionTrail: true
 
-  # ================= 4. IAM MINIMO PRIVILEGIO =================
-  AppIAMRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: ec2.amazonaws.com
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: ReadFinLogixSecretOnly
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action:
-                  - secretsmanager:GetSecretValue
-                Resource: !Ref FinLogixSecret
-
-  AppInstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Properties:
-      Roles:
-        - !Ref AppIAMRole
 
   # ================= 5. BALANCEADOR (ALB) Y TARGET GROUPS =================
   ApplicationLoadBalancer:
@@ -251,7 +225,7 @@ Resources:
       SubnetId: !Ref SubnetA
       SecurityGroupIds:
         - !Ref AppSecurityGroup
-      IamInstanceProfile: !Ref AppInstanceProfile
+      IamInstanceProfile: LabInstanceProfile
       Tags:
         - Key: Name
           Value: FinLogix-Node-AZ1
@@ -279,7 +253,7 @@ Resources:
       SubnetId: !Ref SubnetB
       SecurityGroupIds:
         - !Ref AppSecurityGroup
-      IamInstanceProfile: !Ref AppInstanceProfile
+      IamInstanceProfile: LabInstanceProfile
       Tags:
         - Key: Name
           Value: FinLogix-Node-AZ2
