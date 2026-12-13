@@ -148,7 +148,7 @@ Resources:
               StringEquals:
                 s3:x-amz-acl: bucket-owner-full-control
 
-  FinLogixTrail:
+FinLogixTrail:
     Type: AWS::CloudTrail::Trail
     DependsOn: AuditBucketPolicy
     Properties:
@@ -156,6 +156,7 @@ Resources:
       S3BucketName: !Ref AuditBucket
       IsLogging: true
       IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
 
 
   # ================= 5. BALANCEADOR (ALB) Y TARGET GROUPS =================
