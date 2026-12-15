@@ -1,9 +1,19 @@
 name: FinLogix DevSecOps Pipeline
 
+# Corre en cada push y en cada pull request: un cambio inseguro se bloquea antes de llegar a main.
+# El despliegue solo ocurre en main y solo si los 3 Security Gates pasan (needs).
 on:
   push:
-    branches: [ main ]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read        # minimo privilegio para el GITHUB_TOKEN (AC-6)
+  pull-requests: read   # Gitleaks lista los commits del PR
+
+# Todas las acciones de terceros estan fijadas por SHA de commit, no por etiqueta.
+# Motivo: en marzo de 2026 atacantes reescribieron las etiquetas de aquasecurity/trivy-action
+# (CVE-2026-33634). Una etiqueta o "@master" puede cambiar por detras; un SHA no. (SR-3, SR-11)
 
 jobs:
   security-gates:
@@ -11,58 +21,64 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      # GATE 1: Escaneo de secretos en el código
+      # GATE 1: secretos en todo el historial
       - name: "Gate 1: Gitleaks (Escaneo de Secretos)"
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # GATE 2: Auditoría estática de CloudFormation
+      # GATE 2: auditoria COMPLETA de la plantilla (todas las reglas de Checkov).
+      # Las excepciones aceptadas estan justificadas dentro de template.yaml (Metadata.checkov.skip).
       - name: "Gate 2: Checkov (Seguridad CloudFormation)"
-        uses: bridgecrewio/checkov-action@v12
+        uses: bridgecrewio/checkov-action@172e92467db810283fc976574dcdd08a704bc432 # v12
         with:
           file: infrastructure/template.yaml
-          check: CKV_AWS_24,CKV_AWS_25,CKV_AWS_20,CKV_AWS_21
+          framework: cloudformation
           soft_fail: false
 
-      # GATE 3: Construcción y escaneo de contenedores Docker
-      - name: Construir imágenes Docker
+      # GATE 3: vulnerabilidades CRITICAL en ambas imagenes
+      - name: Construir imagenes Docker
         run: |
-          docker build -t logixpay-api:latest ./backend
-          docker build -t logixportal:latest ./frontend
+          docker build -t logixpay-api:${{ github.sha }} ./backend
+          docker build -t logixportal:${{ github.sha }} ./frontend
 
-      - name: "Gate 3: Trivy (Vulnerabilidades CRITICAL en Backend)"
-        uses: aquasecurity/trivy-action@master
+      - name: "Gate 3: Trivy (CRITICAL en Backend)"
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         with:
-          image-ref: 'logixpay-api:latest'
-          format: 'table'
+          version: v0.69.3   # ultima version de Trivy publicada antes del compromiso; no usar 0.69.4-0.69.6
+          image-ref: logixpay-api:${{ github.sha }}
+          format: table
           exit-code: '1'
           ignore-unfixed: true
-          severity: 'CRITICAL'
+          severity: CRITICAL
 
-      - name: "Gate 3: Trivy (Vulnerabilidades CRITICAL en Frontend)"
-        uses: aquasecurity/trivy-action@master
+      - name: "Gate 3: Trivy (CRITICAL en Frontend)"
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         with:
-          image-ref: 'logixportal:latest'
-          format: 'table'
+          version: v0.69.3
+          image-ref: logixportal:${{ github.sha }}
+          format: table
           exit-code: '1'
           ignore-unfixed: true
-          severity: 'CRITICAL'
+          severity: CRITICAL
 
   deploy-aws:
     name: Desplegar Infraestructura en AWS
     needs: security-gates
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # AWS Academy no permite crear un proveedor OIDC: se usan las credenciales TEMPORALES
+      # del laboratorio (expiran en ~4 h), guardadas como GitHub Secrets, nunca en el codigo.
       - name: Configurar credenciales de AWS Academy
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -75,4 +91,5 @@ jobs:
             --template-file infrastructure/template.yaml \
             --stack-name finlogix-devsecops-stack \
             --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
             --parameter-overrides GitRepoUrl=https://github.com/${{ github.repository }}.git
